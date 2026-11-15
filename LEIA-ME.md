@@ -80,3 +80,18 @@ Rode de novo depois de mexer no firmware. O Arduino IDE ignora essa pasta.
 - **Duas redes ao mesmo tempo (C6):** a rede do protocolo escolhido (`ATSP6` = HS-CAN, `ATSPB` = MS-CAN) fica em modo normal e recebe os pedidos; a outra fica **só escutando**: não transmite nem confirma quadros, então não atrapalha nem um carro que não use CAN 125k nos pinos 3/11. Trocar de rede é só `ATSP`, sem perder a outra.
 - No S3 (um controlador), só a rede escolhida fica ligada.
 - Ainda não foi compilado com o toolchain real do ESP32 nem testado na placa: só no teste do PC. Se a IDE apontar erro, me mande a mensagem.
+
+## Sugestões (não implementadas)
+
+### Modo SLCAN para mapear redes proprietárias (SavvyCAN / can-utils)
+
+Para engenharia reversa (descobrir quais IDs e bytes mudam ao acionar pisca, vidro, painel etc.), transformar o ESP32 numa ponte USB–CAN no protocolo **SLCAN (Lawicel)**:
+
+- **Mesmo firmware, dois modos:** começa como ELM327. O comando `AT@SLCAN` passa aquela porta para SLCAN até reiniciar.
+- **Uma rede por porta, as duas ao mesmo tempo:** HS-CAN na USB nativa e MS-CAN na porta do CH343.
+- **No Linux:** `sudo slcand -o -s6 /dev/ttyACM0 can0` (HS, 500k) e `sudo slcand -o -s4 /dev/ttyUSB0 can1` (MS, 125k); depois `ip link set can0 up`. Funcionam `candump`, `cansniffer` (destaca os bytes que mudam) e o SavvyCAN pelo SocketCAN.
+- **Só escuta por padrão:** `L` abre a rede só escutando; `O` (com transmissão) só quando pedido.
+- Cerca de 100 linhas: `S4`/`S6` (velocidade), `O`/`L`/`C`, `t`/`T` (enviar), `V`, `F`, `Z` (carimbo de tempo).
+- Alternativa: **GVRET** (binário, várias redes numa conexão, o SavvyCAN conecta direto também no Windows), mais trabalhoso.
+
+> ⚠ Transmitir mensagens proprietárias num carro pode acionar atuadores ou gravar falhas nos módulos. Testes de transmissão: carro parado, só módulos de conforto (painel, carroceria), um ID por vez, repetindo apenas mensagens já vistas na rede. Nunca em ABS, airbag ou direção.
