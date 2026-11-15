@@ -6,7 +6,7 @@ Adaptador OBD-II próprio que fala como um ELM327 (BLE e USB), lê HS-CAN e MS-C
 
 | Chip | CAN | Bluetooth | Para este uso |
 |---|---|---|---|
-| **ESP32-C6** | **2 controladores** | BLE 5 | Escolhido: cada rede no seu controlador, sem troca de pinos |
+| **ESP32-C6** | **2 controladores** | BLE 5 | Escolhido. O firmware usa um controlador e troca os pinos ao mudar de rede (igual no S3); o 2º fica livre para ler as duas redes juntas no futuro |
 | ESP32-S3 | 1 | BLE 5 | Funciona trocando a rede por software (uma por vez) |
 | ESP32 original | 1 | Clássico + BLE | Só se precisar de app que exige Bluetooth clássico |
 | ESP32-P4 | 3 | — | Sem rádio |
@@ -17,32 +17,58 @@ Adaptador OBD-II próprio que fala como um ELM327 (BLE e USB), lê HS-CAN e MS-C
 
 | Qtd | Peça | Busca | Obs. |
 |---|---|---|---|
-| 1 | nanoESP32-C6 (ESP32-C6-WROOM-1, 8 MB) | — | ~R$ 28 na AliExpress |
+| 1 | nanoESP32-C6 (ESP32-C6-WROOM-1, N16 = 16 MB) | — | ~R$ 27 na AliExpress, loja Lexin (乐鑫 = Espressif). N8 também serve: o firmware ocupa ~1,5 MB |
 | 2 | Transceptor CAN 3,3 V | "SN65HVD230" / "CJMCU-230" | **Remover o resistor "121" (120 Ω)** |
 | 1 | Conversor DC-DC | "XL4015" | Entrada 8–36 V |
 | 1 | Diodo de proteção (TVS) | "P6KE24A" | Absorve picos da rede de 12 V |
 | 1–2 | Diodo Schottky | "1N5819" / "SS34" | Saída do conversor (obrigatório); entrada (opcional) |
 | 1 | Fusível 1 A + porta-fusível | lâmina mini ou PTC | |
 | 1 | Resistores 100 kΩ e 15 kΩ + capacitor 100 nF | — | Medição da bateria |
-| 1 | Cabo/conector OBD | reaproveitar o do scanner de mão | Ver abaixo |
+| 1 | Cabo/conector OBD | reaproveitado do scanner de mão | Pronto, ver abaixo |
 | — | Placa perfurada, fios, caixinha | — | |
 
 Total aproximado: R$ 100 (estimativa, conferir preços).
 
-### Reaproveitando o cabo do scanner de mão
+### Cabo OBD (reaproveitado do scanner de mão) ✔ pronto
 
-- Confira com o multímetro (continuidade) quais pinos estão ligados. Normalmente: 4, 5, 6, 7, 14, 15, 16. **Os pinos 3 e 11 (MS-CAN) quase nunca vêm.**
-- Faltando 3 e 11: comprar "terminal conector OBD2" avulso e adicionar dois fios, ou começar só com HS-CAN.
-- Cabo destacável (DB15 no aparelho): **não corte**, use um DB15 fêmea e mapeie os pinos.
+Cabo de 8 fios, com todos os 16 terminais no conector. Os pinos 4 e 5 já vêm interligados dentro do conector. Os fios laranja e amarelo foram passados da K-line (pinos 7 e 15) para a MS-CAN (pinos 3 e 11).
+
+Conector macho visto **por trás (lado dos fios), com a trava para cima**. A trava fica no lado menor do trapézio, o da fileira de 9 a 16:
+
+```
+                 (trava, lado menor)
+     ┌──────────────────────────────┐
+     │ 16  15  14  13  12  11  10  9 │   ← cima, da esquerda p/ direita
+      \ 8   7   6   5   4   3   2  1/    ← baixo
+       └────────────────────────────┘
+```
+
+| Fio | Pino | Posição (visão acima) | Função | Liga em |
+|---|---|---|---|---|
+| Roxo | 16 | Cima 1ª | +12 V da bateria (sempre) | Fusível 1 A → XL4015 e divisor da bateria |
+| Preto | 5 (+4 pela ponte) | Baixo 4ª | Terra | GND do XL4015, do ESP32 e dos transceptores |
+| Marrom claro | 6 | Baixo 3ª | HS-CAN H (motor) | CANH do transceptor 1 |
+| Vermelho | 14 | Cima 3ª | HS-CAN L (motor) | CANL do transceptor 1 |
+| Laranja | 3 (era 7) | Baixo 6ª | MS-CAN H (Ford) | CANH do transceptor 2 |
+| Amarelo | 11 (era 15) | Cima 6ª | MS-CAN L (Ford) | CANL do transceptor 2 |
+| Azul | 2 | Baixo 7ª | J1850 (sem uso) | Isolar a ponta |
+| Verde | 10 | Cima 7ª | J1850 (sem uso) | Isolar a ponta |
+
+Conferências antes de ligar o ESP32:
+
+1. **Continuidade (bip):** cada fio até o seu pino. **Sem bip** entre 3↔4, 3↔2, 11↔10 e 14↔15. **Com bip** entre 4↔5 (a ponte).
+2. **No carro, com o multímetro em DC e a ponta preta no fio preto:**
+   - roxo: ~12 V, mesmo com a ignição desligada;
+   - com a ignição ligada: marrom ~2,5–3 V e vermelho ~2–2,5 V (oscilam); laranja e amarelo no mesmo padrão (MS-CAN). Se o fio H der menos que o L, o par está trocado.
 
 ## Alimentação
 
 A tomada OBD não é um 12 V limpo: cai para 6–8 V na partida e pode ter picos de 30–40 V.
 
 ```
-OBD 16 (+12V) ─[fusível 1A]─[1N5819 opcional]─┬─► IN+ XL4015 ── OUT+ (5,3V) ─[1N5819 →]─► 5V do ESP32
+Roxo, OBD 16 (+12V) ─[fusível 1A]─[1N5819 opcional]─┬─► IN+ XL4015 ── OUT+ (5,3V) ─[1N5819 →]─► 5V do ESP32
                                                └─ P6KE24A ─┐
-OBD 4/5 (terra) ───────────────────────────────────────────┴─► IN− ── OUT− ─► GND do ESP32 e transceptores
+Preto, OBD 5/4 (terra) ──────────────────────────────────────┴─► IN− ── OUT− ─► GND do ESP32 e transceptores
 ```
 
 - **Regule a saída do XL4015 para 5,3 V antes de ligar o ESP32** (pode vir de fábrica em 12 V ou mais).
@@ -67,10 +93,10 @@ Evitar: pinos de boot 8, 9 e 15; USB 12 e 13.
 
 | ESP32-C6 | Liga em | Pino OBD |
 |---|---|---|
-| GPIO4 (TX) / GPIO5 (RX) — controlador CAN 1 | Transceptor 1 → CANH / CANL | 6 / 14 (HS-CAN, 500k) |
-| GPIO6 (TX) / GPIO7 (RX) — controlador CAN 2 | Transceptor 2 → CANH / CANL | 3 / 11 (MS-CAN Ford, 125k) |
-| GPIO2 | Divisor da bateria | 16 (após fusível) |
-| 3V3 / GND | Alimentação dos transceptores | 4 e 5 (terra) |
+| GPIO4 (TX) / GPIO5 (RX) | Transceptor 1 → CANH / CANL | 6 / 14 (HS-CAN, 500k): marrom / vermelho |
+| GPIO6 (TX) / GPIO7 (RX) | Transceptor 2 → CANH / CANL | 3 / 11 (MS-CAN Ford, 125k): laranja / amarelo |
+| GPIO2 | Divisor da bateria | 16 (após fusível): roxo |
+| 3V3 / GND | Alimentação dos transceptores | 5/4 (terra): preto |
 | 5V / GND | Saída do XL4015 (via 1N5819) | — |
 
 Conferir no esquema da placa: se o pino 5V aceita entrada e onde fica o LED RGB (geralmente GPIO8, pode servir de indicador).
