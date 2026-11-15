@@ -21,7 +21,8 @@ Adaptador OBD-II próprio que fala como um ELM327 (BLE e USB), lê HS-CAN e MS-C
 | 2 | Transceptor CAN 3,3 V | "SN65HVD230" / "CJMCU-230" | **Remover o resistor "121" (120 Ω)** |
 | 1 | Conversor DC-DC | "XL4015" | Entrada 8–36 V |
 | 1 | Diodo de proteção (TVS) | "P6KE24A" | Absorve picos da rede de 12 V |
-| 1–2 | Diodo Schottky | "1N5819" / "SS34" | Saída do conversor (obrigatório); entrada (opcional) |
+| 2 | Diodo Schottky | "1N5819" / "SS34" | Saída e entrada do conversor |
+| 1 | Capacitor eletrolítico 2200 µF **35 V** (ou 50 V), 105 °C | — | Segura a queda da partida (entrada do XL4015) |
 | 1 | Fusível 1 A + porta-fusível | lâmina mini ou PTC | |
 | 1 | Resistores 100 kΩ e 15 kΩ + capacitor 100 nF | — | Medição da bateria |
 | 1 | Cabo/conector OBD | reaproveitado do scanner de mão | Pronto, ver abaixo |
@@ -66,15 +67,17 @@ Conferências antes de ligar o ESP32:
 A tomada OBD não é um 12 V limpo: cai para 6–8 V na partida e pode ter picos de 30–40 V.
 
 ```
-Roxo, OBD 16 (+12V) ─[fusível 1A]─[1N5819 opcional]─┬─► IN+ XL4015 ── OUT+ (5,3V) ─[1N5819 →]─► 5V do ESP32
-                                               └─ P6KE24A ─┐
-Preto, OBD 5/4 (terra) ──────────────────────────────────────┴─► IN− ── OUT− ─► GND do ESP32 e transceptores
+Roxo, OBD 16 (+12V) ─[fusível 1A]─┬─[1N5819 →]─┬─► IN+ XL4015 ── OUT+ (5,3V) ─[1N5819 →]─► 5V do ESP32
+                                  P6KE24A    2200µF 35V (+ em cima)
+Preto, OBD 5/4 (terra) ───────────┴───────────┴─► IN− ── OUT− ─► GND do ESP32 e transceptores
 ```
 
 - **Regule a saída do XL4015 para 5,3 V antes de ligar o ESP32** (pode vir de fábrica em 12 V ou mais).
 - Se tiver um segundo trimpot (limite de corrente), gire todo no sentido horário.
 - O diodo da saída impede conflito com o USB quando ligado no notebook e no carro ao mesmo tempo.
-- O capacitor de saída do módulo já basta; um 470 µF extra só cobre ~8 ms e não segura a partida. Na partida o ESP32 pode reiniciar; o firmware reconecta sozinho.
+- **Capacitor de 2200 µF na entrada do XL4015, depois do diodo de entrada.** O diodo impede que o capacitor descarregue no motor de partida; sem ele o capacitor não segura nada. Na entrada a energia guardada é ~15× maior que na saída de 5 V (o conversor aproveita de 12 V até ~7 V): cobre ~100 ms sem tensão, o suficiente para o tranco inicial da partida. Na saída de 5 V um capacitor extra quase não ajuda (470 µF ≈ 8 ms).
+- Queda longa abaixo de ~7 V (bateria fraca, partida a frio demorada): o ESP32 pode reiniciar; o firmware reconecta sozinho.
+- **Consumo:** ~80 mA em 12 V (pico ~200 mA com o rádio BLE transmitindo); ESP32-C6 ~60–100 mA em 3,3 V, cada SN65HVD230 ~10–20 mA, CH343 ~10 mA. Fio fino (26–28 AWG, ~0,2 Ω/m) em 1–2 m perde menos de 0,1 V: serve. O fusível de 1 A sobra (protege o fio contra curto).
 - LM2596 com ponte retificadora: descartado (terra deslocado por diodo, mais queda de tensão, ponte inútil em DC).
 
 ### Medição da bateria (ATRV)
