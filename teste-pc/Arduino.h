@@ -11,7 +11,7 @@
 #include <chrono>
 #include <thread>
 using std::min; using std::max;
-#define ARDUINO_USB_CDC_ON_BOOT 1
+#define ARDUINO_USB_MODE 1
 #define CONFIG_BLUEDROID_ENABLED 1
 #define OUTPUT 1
 #define HIGH 1
@@ -47,9 +47,10 @@ class String {
 };
 struct HWSerial {
   std::deque<char> in; std::string outBuf;
-  void begin(long) {}
+  void begin(long = 0) {}
+  void setTxTimeoutMs(uint32_t) {}
   int available() { return in.size(); }
   int read() { if (in.empty()) return -1; char c = in.front(); in.pop_front(); return (uint8_t)c; }
   void print(const char *c) { outBuf += c; }
 };
-extern HWSerial Serial, Serial0;
+extern HWSerial HWCDCSerial, Serial0;

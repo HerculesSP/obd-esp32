@@ -8,9 +8,19 @@ Adaptador OBD-II que responde como um ELM327 pela USB e por BLE. Funciona com o 
    `https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json`
 2. Gerenciador de placas: instale **esp32 (Espressif) 3.x**.
 3. Abra `obd-esp32.ino` e configure:
-   - Placa: **ESP32C6 Dev Module** (ou ESP32S3 Dev Module)
-   - **USB CDC On Boot: Enabled**
+   - Placa: **ESP32C6 Dev Module** (ou ESP32S3 Dev Module; no S3, **USB Mode: Hardware CDC and JTAG**, que é o padrão)
+   - "USB CDC On Boot" pode ficar como estiver: o USB nativo funciona com ou sem ele
 4. Ligue pela porta USB **nativa** da nanoESP32-C6 e clique em Carregar. Se não gravar, segure BOOT, aperte RESET e solte BOOT.
+
+## Saídas de dados
+
+| Canal | No PC / celular | Observação |
+|---|---|---|
+| **USB nativo do ESP32** | `/dev/ttyACM0` (Linux), COMx (Windows) | Sempre ativo. A velocidade configurada é ignorada |
+| USB do CH343 (2ª porta USB-C da nanoESP32-C6) | `/dev/ttyUSB0` / COMx | 38400 baud |
+| BLE | Dispositivo **OBD-BR** | Serviço FFF0 (FFF1 notifica, FFF2 recebe) |
+
+Os três funcionam ao mesmo tempo; cada resposta volta pelo canal de onde veio o comando. No Linux, o usuário precisa estar no grupo `dialout` para abrir as portas USB.
 
 ## Testar sem o carro
 

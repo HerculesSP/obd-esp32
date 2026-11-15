@@ -1,7 +1,7 @@
 #include "../obd-esp32.ino"
 #include <vector>
 #include <cassert>
-HWSerial Serial, Serial0; int pinLevel[64];
+HWSerial HWCDCSerial, Serial0; int pinLevel[64];
 // ---- Central simulada: motor (7E0/7E8, HS-CAN 500k) e painel Ford (720/728, MS-CAN 125k) ----
 static bool inst = false, run = false; static int bus = 0, rate = 0, fcSeen = 0;
 static std::deque<twai_message_t> rxq;
@@ -61,7 +61,7 @@ esp_err_t twai_transmit(const twai_message_t *m, uint32_t) {
   return ESP_OK;
 }
 // ---- Driver do teste ----
-static std::string send(const char *c, HWSerial &port = Serial) {
+static std::string send(const char *c, HWSerial &port = HWCDCSerial) {
   for (const char *p = c; *p; p++) port.in.push_back(*p);
   port.in.push_back('\r');
   port.outBuf.clear();
@@ -97,7 +97,8 @@ int main() {
   HAS(send("ATSH7DF"), "OK");
   t0 = millis(); HAS(send("010C1"), "410C0DC0"); printf("tempo com contagem: %u ms\n", millis() - t0); assert(millis() - t0 < 100);
   HAS(send("XYZ"), "?"); HAS(send("ATFOO"), "?");
-  // mesmo protocolo pela UART (porta do CH343)
+  // USB nativo e UART (CH343) são canais independentes: cada um recebe só a resposta do próprio comando
+  HWCDCSerial.outBuf.clear(); HAS(send("ATI", Serial0), "ELM327"); assert(HWCDCSerial.outBuf.empty());
   HAS(send("ATI", Serial0), "ELM327");
   puts("OK firmware");
 }

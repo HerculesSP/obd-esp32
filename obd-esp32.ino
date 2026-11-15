@@ -2,8 +2,8 @@
 // com transceptores SN65HVD230. Redes: HS-CAN (OBD 6/14) e MS-CAN da Ford (OBD 3/11, ATSPB).
 //
 // Arduino IDE: placa "ESP32C6 Dev Module" (ou "ESP32S3 Dev Module"), core ESP32 3.x,
-// Ferramentas → USB CDC On Boot: Enabled. Funciona pela porta USB nativa, pela porta do CH343
-// (UART0, 38400) e por BLE (nome "OBD-BR", serviço FFF0: FFF1 notifica, FFF2 recebe).
+// No S3: Ferramentas → USB Mode: Hardware CDC and JTAG (padrão). Funciona pela porta USB nativa
+// do chip (sempre ativa, aparece como /dev/ttyACM0 ou COMx), pela porta do CH343 (UART0, 38400) e por BLE (nome "OBD-BR", serviço FFF0: FFF1 notifica, FFF2 recebe).
 //
 // Comandos: subconjunto do ELM327 usado pelo app OBD Brasil, captura.py, Torque e similares,
 // com controle de fluxo ISO-TP (respostas longas: VIN, calibração, modo 06) e ATCV (calibrar tensão).
@@ -45,6 +45,12 @@ Preferences prefs;
 float vcal = 1.0f;             // ATCV
 
 // ---- Entrada e saída: USB nativo, UART0 (CH343) e BLE ----
+// USB nativo pelo HWCDCSerial: existe com ou sem "USB CDC On Boot" (com ele desligado, Serial seria a UART).
+#if !ARDUINO_USB_MODE
+#error "Use USB Mode: Hardware CDC and JTAG (o USB nativo deste firmware é o CDC de hardware do chip)"
+#endif
+#define USBP HWCDCSerial
+#define UARTP Serial0
 enum Src { SRC_USB, SRC_UART, SRC_BLE };
 Src src = SRC_USB;
 QueueHandle_t bleQ;
@@ -72,10 +78,8 @@ void bleFlush(bool all) {  // MTU padrão do BLE: 20 bytes por notificação
 }
 
 void out(const char *s) {
-  if (src == SRC_USB) Serial.print(s);
-#if ARDUINO_USB_CDC_ON_BOOT
-  else if (src == SRC_UART) Serial0.print(s);
-#endif
+  if (src == SRC_USB) USBP.print(s);
+  else if (src == SRC_UART) UARTP.print(s);
   else { bleOut += s; bleFlush(false); }
 }
 void nl() { out(cfg.lf ? "\r\n" : "\r"); if (src == SRC_BLE) bleFlush(true); }
@@ -83,19 +87,14 @@ void line(const char *s) { out(s); nl(); }
 void prompt() { out(">"); if (src == SRC_BLE) bleFlush(true); }
 
 int readAny() {
-  if (Serial.available()) { src = SRC_USB; return Serial.read(); }
-#if ARDUINO_USB_CDC_ON_BOOT
-  if (Serial0.available()) { src = SRC_UART; return Serial0.read(); }
-#endif
+  if (USBP.available()) { src = SRC_USB; return USBP.read(); }
+  if (UARTP.available()) { src = SRC_UART; return UARTP.read(); }
   char c;
   if (xQueueReceive(bleQ, &c, 0)) { src = SRC_BLE; return (uint8_t)c; }
   return -1;
 }
 bool inputWaiting() {
-#if ARDUINO_USB_CDC_ON_BOOT
-  if (Serial0.available()) return true;
-#endif
-  return Serial.available() || uxQueueMessagesWaiting(bleQ);
+  return USBP.available() || UARTP.available() || uxQueueMessagesWaiting(bleQ);
 }
 
 // ---- Hex ----
@@ -451,10 +450,9 @@ void process(String c) {
 
 void setup() {
   idleTx();
-  Serial.begin(38400);
-#if ARDUINO_USB_CDC_ON_BOOT
-  Serial0.begin(38400);
-#endif
+  USBP.setTxTimeoutMs(50);  // se o PC fechar a porta no meio, não trava esperando
+  USBP.begin();
+  UARTP.begin(38400);
   prefs.begin("obd", false);
   vcal = prefs.getFloat("vcal", 1.0f);
 
