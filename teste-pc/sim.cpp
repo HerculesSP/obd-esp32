@@ -2,48 +2,58 @@
 #include <vector>
 #include <cassert>
 HWSerial HWCDCSerial, Serial0; int pinLevel[64];
-// ---- Central simulada: motor (7E0/7E8, HS-CAN 500k) e painel Ford (720/728, MS-CAN 125k) ----
-static bool inst = false, run = false; static int bus = 0, rate = 0, fcSeen = 0;
-static std::deque<twai_message_t> rxq;
+// ---- Duas redes simuladas: motor (7E0/7E8) na HS-CAN 500k e painel Ford (720/728) na MS-CAN 125k ----
+static int fcSeen = 0;
+struct twai_obj { int ctrl, bus, rate; bool listen, run; std::deque<twai_message_t> q; };
+static twai_obj *ctrls[2];
 struct Pending { uint32_t id; std::vector<uint8_t> d; size_t pos; int sn; bool on; } pend;   // resposta longa aguardando FC
 struct InMsg { std::vector<uint8_t> d; size_t len; bool on; } inm;                            // pedido longo chegando
-static void push(uint32_t id, std::vector<uint8_t> f) { twai_message_t m = {}; m.identifier = id; m.data_length_code = 8; for (size_t i = 0; i < f.size() && i < 8; i++) m.data[i] = f[i]; rxq.push_back(m); }
-static void reply(uint32_t id, std::vector<uint8_t> d) {
-  if (d.size() <= 7) { d.insert(d.begin(), d.size()); push(id, d); return; }
+static twai_obj *on(int bus) { for (auto c : ctrls) if (c && c->run && c->bus == bus && c->rate == (bus == 1 ? 500 : 125)) return c; return nullptr; }
+static void push(int bus, uint32_t id, std::vector<uint8_t> f) {  // quadro aparece na rede: todo controlador ligado nela recebe
+  twai_message_t m = {}; m.identifier = id; m.data_length_code = 8;
+  for (size_t i = 0; i < f.size() && i < 8; i++) m.data[i] = f[i];
+  for (auto c : ctrls) if (c && c->run && c->bus == bus) c->q.push_back(m);
+}
+static void reply(int bus, uint32_t id, std::vector<uint8_t> d) {
+  if (d.size() <= 7) { d.insert(d.begin(), d.size()); push(bus, id, d); return; }
   pend = { id, d, 6, 1, true };
-  push(id, { (uint8_t)(0x10 | d.size() >> 8), (uint8_t)d.size(), d[0], d[1], d[2], d[3], d[4], d[5] });
+  push(bus, id, { (uint8_t)(0x10 | d.size() >> 8), (uint8_t)d.size(), d[0], d[1], d[2], d[3], d[4], d[5] });
 }
-static void ecu(uint32_t rid, const std::vector<uint8_t> &q) {
+static void ecu(int bus, uint32_t rid, const std::vector<uint8_t> &q) {
   if (rid == 0x7E8) {
-    if (q == std::vector<uint8_t>{0x01, 0x00}) reply(rid, {0x41, 0x00, 0xBE, 0x3E, 0x80, 0x11});
-    else if (q == std::vector<uint8_t>{0x01, 0x0C}) reply(rid, {0x41, 0x0C, 0x0D, 0xC0});
-    else if (q == std::vector<uint8_t>{0x09, 0x02}) { std::vector<uint8_t> v = {0x49, 0x02, 0x01}; for (char c : std::string("9BFZF55P0C8123456")) v.push_back(c); reply(rid, v); }
-    else if (q[0] == 0x22) reply(rid, {0x7F, 0x22, 0x31});
+    if (q == std::vector<uint8_t>{0x01, 0x00}) reply(bus, rid, {0x41, 0x00, 0xBE, 0x3E, 0x80, 0x11});
+    else if (q == std::vector<uint8_t>{0x01, 0x0C}) reply(bus, rid, {0x41, 0x0C, 0x0D, 0xC0});
+    else if (q == std::vector<uint8_t>{0x09, 0x02}) { std::vector<uint8_t> v = {0x49, 0x02, 0x01}; for (char c : std::string("9BFZF55P0C8123456")) v.push_back(c); reply(bus, rid, v); }
+    else if (q[0] == 0x22) reply(bus, rid, {0x7F, 0x22, 0x31});
   }
-  if (rid == 0x728 && q.size() >= 3 && q[0] == 0x22) reply(rid, {0x62, 0xDE, 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10});
-  if (rid == 0x728 && q[0] == 0x2E) reply(rid, {0x6E, q[1], q[2]});
+  if (rid == 0x728 && q.size() >= 3 && q[0] == 0x22) reply(bus, rid, {0x62, 0xDE, 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10});
+  if (rid == 0x728 && q[0] == 0x2E) reply(bus, rid, {0x6E, q[1], q[2]});
 }
-esp_err_t twai_driver_install(const twai_general_config_t *g, const twai_timing_config_t *t, const twai_filter_config_t *) {
-  assert(!inst); inst = true; bus = g->tx_io == 4 ? 1 : 2; rate = t->kbps;
-  assert(pinLevel[bus == 1 ? 6 : 4] == HIGH);  // transceptor da outra rede em recessivo
+esp_err_t twai_driver_install_v2(const twai_general_config_t *g, const twai_timing_config_t *t, const twai_filter_config_t *, twai_handle_t *h) {
+  assert(g->controller_id == 0 || g->controller_id == 1);
+  assert(!ctrls[g->controller_id]);                         // controlador livre
+  int bus = g->tx_io == 4 ? 1 : 2;
+  for (auto c : ctrls) assert(!c || c->bus != bus);         // cada rede num controlador só
+  ctrls[g->controller_id] = *h = new twai_obj{ g->controller_id, bus, (int)t->kbps, g->mode == TWAI_MODE_LISTEN_ONLY, false, {} };
   return ESP_OK;
 }
-esp_err_t twai_driver_uninstall() { inst = run = false; return ESP_OK; }
-esp_err_t twai_start() { run = inst; return run ? ESP_OK : ESP_FAIL; }
-esp_err_t twai_stop() { run = false; return ESP_OK; }
-esp_err_t twai_clear_receive_queue() { rxq.clear(); return ESP_OK; }
-esp_err_t twai_get_status_info(twai_status_info_t *s) { *s = {}; s->state = run ? TWAI_STATE_RUNNING : TWAI_STATE_STOPPED; return ESP_OK; }
-esp_err_t twai_initiate_recovery() { return ESP_OK; }
-esp_err_t twai_receive(twai_message_t *m, uint32_t ms) {
-  if (rxq.empty()) { delay(ms ? ms : 1); return ESP_ERR_TIMEOUT; }
-  *m = rxq.front(); rxq.pop_front(); return ESP_OK;
+esp_err_t twai_driver_uninstall_v2(twai_handle_t h) { ctrls[h->ctrl] = nullptr; delete h; return ESP_OK; }
+esp_err_t twai_start_v2(twai_handle_t h) { h->run = true; return ESP_OK; }
+esp_err_t twai_stop_v2(twai_handle_t h) { h->run = false; return ESP_OK; }
+esp_err_t twai_clear_receive_queue_v2(twai_handle_t h) { h->q.clear(); return ESP_OK; }
+esp_err_t twai_get_status_info_v2(twai_handle_t h, twai_status_info_t *s) { *s = {}; s->state = h->run ? TWAI_STATE_RUNNING : TWAI_STATE_STOPPED; return ESP_OK; }
+esp_err_t twai_initiate_recovery_v2(twai_handle_t) { return ESP_OK; }
+esp_err_t twai_receive_v2(twai_handle_t h, twai_message_t *m, uint32_t ms) {
+  if (h->q.empty()) { if (ms) delay(ms); return ESP_ERR_TIMEOUT; }
+  *m = h->q.front(); h->q.pop_front(); return ESP_OK;
 }
-esp_err_t twai_transmit(const twai_message_t *m, uint32_t) {
-  if (!run) return ESP_FAIL;
-  bool hs = bus == 1 && rate == 500 && !m->extd, ms = bus == 2 && rate == 125 && !m->extd;
-  if (!hs && !ms) return ESP_OK;  // rede errada: ninguém responde
-  const uint8_t *d = m->data; int pci = d[0] >> 4; uint32_t id = m->identifier;
-  bool toEcu = hs && (id == 0x7DF || id == 0x7E0), toIpc = ms && id == 0x720;
+esp_err_t twai_transmit_v2(twai_handle_t h, const twai_message_t *m, uint32_t) {
+  assert(!h->listen);                                       // rede só escutando nunca transmite
+  if (!h->run) return ESP_FAIL;
+  bool ok = h->rate == (h->bus == 1 ? 500 : 125) && !m->extd;
+  if (!ok) return ESP_OK;  // velocidade ou formato errado: ninguém responde
+  const uint8_t *d = m->data; int pci = d[0] >> 4; uint32_t id = m->identifier, bus = h->bus;
+  bool toEcu = bus == 1 && (id == 0x7DF || id == 0x7E0), toIpc = bus == 2 && id == 0x720;
   if (!toEcu && !toIpc) return ESP_OK;
   uint32_t rid = toEcu ? 0x7E8 : 0x728;
   if (pci == 3 && pend.on) {  // FC do adaptador: manda o resto
@@ -52,12 +62,12 @@ esp_err_t twai_transmit(const twai_message_t *m, uint32_t) {
       std::vector<uint8_t> f = {(uint8_t)(0x20 | (pend.sn++ & 0xF))};
       for (int i = 0; i < 7 && pend.pos < pend.d.size(); i++) f.push_back(pend.d[pend.pos++]);
       while (f.size() < 8) f.push_back(0xAA);
-      push(pend.id, f);
+      push(bus, pend.id, f);
     }
     pend.on = false;
-  } else if (pci == 0) ecu(rid, std::vector<uint8_t>(d + 1, d + 1 + d[0]));
-  else if (pci == 1) { inm = { std::vector<uint8_t>(d + 2, d + 8), (size_t)((d[0] & 0xF) << 8 | d[1]), true }; push(rid, {0x30, 0, 0}); }
-  else if (pci == 2 && inm.on) { for (int i = 1; i < 8 && inm.d.size() < inm.len; i++) inm.d.push_back(d[i]); if (inm.d.size() >= inm.len) { inm.on = false; ecu(rid, inm.d); } }
+  } else if (pci == 0) ecu(bus, rid, std::vector<uint8_t>(d + 1, d + 1 + d[0]));
+  else if (pci == 1) { inm = { std::vector<uint8_t>(d + 2, d + 8), (size_t)((d[0] & 0xF) << 8 | d[1]), true }; push(bus, rid, {0x30, 0, 0}); }
+  else if (pci == 2 && inm.on) { for (int i = 1; i < 8 && inm.d.size() < inm.len; i++) inm.d.push_back(d[i]); if (inm.d.size() >= inm.len) { inm.on = false; ecu(bus, rid, inm.d); } }
   return ESP_OK;
 }
 // ---- Driver do teste ----
@@ -97,6 +107,17 @@ int main() {
   HAS(send("ATSH7DF"), "OK");
   t0 = millis(); HAS(send("010C1"), "410C0DC0"); printf("tempo com contagem: %u ms\n", millis() - t0); assert(millis() - t0 < 100);
   HAS(send("XYZ"), "?"); HAS(send("ATFOO"), "?");
+  // Duas redes ao mesmo tempo: depois de conectar, a MS-CAN fica escutando e a HS-CAN em modo normal
+  HAS(send("ATSP0"), "OK"); HAS(send("0100"), "4100BE3E8011");
+  assert(on(1) && !on(1)->listen && on(2) && on(2)->listen);
+  r = send("ATCS"); HAS(r, "HS T:00 R:00"); HAS(r, "MS(escuta)");
+  // ATMAB mostra o tráfego das duas redes, cada uma com seu prefixo
+  push(1, 0x201, {0x0D, 0xC0, 0, 0, 0, 0, 0, 0}); push(2, 0x420, {0x5A, 0, 0, 0, 0, 0, 0, 0});
+  HWCDCSerial.late = "X"; HWCDCSerial.lateAt = millis() + 150;
+  r = send("ATMAB"); HAS(r, "HS 0DC0"); HAS(r, "MS 5A00"); HAS(r, "STOPPED");
+  // pedido na MS-CAN: inverte os papéis (MS normal, HS escutando) sem perder a rede do motor
+  HAS(send("ATSPB"), "OK"); HAS(send("ATSH720"), "OK"); HAS(send("22DE00"), "62DE00");
+  assert(on(2) && !on(2)->listen && on(1) && on(1)->listen);
   // USB nativo e UART (CH343) são canais independentes: cada um recebe só a resposta do próprio comando
   HWCDCSerial.outBuf.clear(); HAS(send("ATI", Serial0), "ELM327"); assert(HWCDCSerial.outBuf.empty());
   HAS(send("ATI", Serial0), "ELM327");

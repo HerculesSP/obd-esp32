@@ -1,7 +1,8 @@
 // OBD-BR: adaptador OBD-II que fala como um ELM327 (BLE e USB), para ESP32-C6 ou ESP32-S3
-// com transceptores SN65HVD230. Redes: HS-CAN (OBD 6/14) e MS-CAN da Ford (OBD 3/11, ATSPB).
+// com transceptores SN65HVD230. Redes: HS-CAN (OBD 6/14) e MS-CAN da Ford (OBD 3/11, ATSPB), as duas
+// ligadas ao mesmo tempo no C6 (ATMAB mostra o tráfego das duas).
 //
-// Arduino IDE: placa "ESP32C6 Dev Module" (ou "ESP32S3 Dev Module"), core ESP32 3.x,
+// Arduino IDE: placa "ESP32C6 Dev Module" (ou "ESP32S3 Dev Module"), core ESP32 3.1 ou mais novo,
 // No S3: Ferramentas → USB Mode: Hardware CDC and JTAG (padrão). Funciona pela porta USB nativa
 // do chip (sempre ativa, aparece como /dev/ttyACM0 ou COMx), pela porta do CH343 (UART0, 38400) e por BLE (nome "OBD-BR", serviço FFF0: FFF1 notifica, FFF2 recebe).
 //
@@ -108,48 +109,72 @@ bool parseHex(const String &s, uint32_t &v) {
 bool allHex(const String &s) { for (size_t i = 0; i < s.length(); i++) if (hexv(s[i]) < 0) return false; return s.length() > 0; }
 void hexb(uint8_t b) { char t[4]; snprintf(t, sizeof t, cfg.spaces ? "%02X " : "%02X", b); out(t); }
 
-// ---- CAN (TWAI). Um controlador, trocando de pinos e velocidade conforme a rede. ----
+// ---- CAN (TWAI) ----
+// Duas redes ao mesmo tempo (C6 tem 2 controladores): a rede escolhida pelo protocolo fica em modo normal
+// (envia pedidos); a outra fica só escutando (LISTEN_ONLY: não envia nem confirma quadros, então não
+// atrapalha a rede mesmo que ela não seja CAN 125k). No S3 (1 controlador) só a rede escolhida liga.
+#include "soc/soc_caps.h"
 bool is29(char p) { return p == '7' || p == '9'; }
 int kbps(char p) { return p == 'B' ? 125 : (p == '8' || p == '9') ? 250 : 500; }
 bool isCanProto(char p) { return (p >= '6' && p <= '9') || p == 'B'; }
-int runningKey = 0;  // bus*1000 + kbps do driver instalado (0 = parado)
 
-void idleTx() {  // transceptor sem uso: TX em recessivo (alto) para não perturbar aquela rede
-  pinMode(HS_TX, OUTPUT); digitalWrite(HS_TX, HIGH);
-  pinMode(MS_TX, OUTPUT); digitalWrite(MS_TX, HIGH);
+struct Bus { const char *name; int tx, rx, key; twai_handle_t h; };
+Bus buses[2] = { { "HS", HS_TX, HS_RX, 0, nullptr }, { "MS", MS_TX, MS_RX, 0, nullptr } };
+int sel = 0;          // rede dos pedidos: 0 = HS-CAN, 1 = MS-CAN
+int hsKbps = 500;     // velocidade da HS-CAN para quando ela fica só escutando
+int ctrlOf(int b) { return SOC_TWAI_CONTROLLER_NUM > 1 ? b : 0; }
+twai_handle_t H() { return buses[sel].h; }
+bool running() { return buses[sel].key != 0; }
+
+void idleTx() {  // transceptor sem driver: TX em recessivo (alto) para não perturbar aquela rede
+  for (auto &x : buses) if (!x.key) { pinMode(x.tx, OUTPUT); digitalWrite(x.tx, HIGH); }
 }
 
-void canStop() {
-  if (!runningKey) return;
-  twai_stop(); twai_driver_uninstall(); runningKey = 0;
+void busStop(int b) {
+  Bus &x = buses[b];
+  if (!x.key) return;
+  twai_stop_v2(x.h); twai_driver_uninstall_v2(x.h);
+  x.key = 0; x.h = nullptr;
   idleTx();
 }
 
-bool canStart(char p) {
-  bool ms = p == 'B';
-  int key = (ms ? 2000 : 1000) + kbps(p);
-  if (key == runningKey) return true;
-  canStop();
-  idleTx();
-  twai_general_config_t g = TWAI_GENERAL_CONFIG_DEFAULT((gpio_num_t)(ms ? MS_TX : HS_TX), (gpio_num_t)(ms ? MS_RX : HS_RX), TWAI_MODE_NORMAL);
+bool busStart(int b, int rate, bool listen) {
+  Bus &x = buses[b];
+  int key = rate * 2 + listen;
+  if (x.key == key) return true;
+  busStop(b);
+  for (int o = 0; o < 2; o++) if (o != b && ctrlOf(o) == ctrlOf(b)) busStop(o);  // S3: um controlador só
+  twai_general_config_t g = TWAI_GENERAL_CONFIG_DEFAULT((gpio_num_t)x.tx, (gpio_num_t)x.rx, listen ? TWAI_MODE_LISTEN_ONLY : TWAI_MODE_NORMAL);
+  g.controller_id = ctrlOf(b);
   g.rx_queue_len = 64; g.tx_queue_len = 8;
   twai_timing_config_t t500 = TWAI_TIMING_CONFIG_500KBITS(), t250 = TWAI_TIMING_CONFIG_250KBITS(), t125 = TWAI_TIMING_CONFIG_125KBITS();
-  twai_timing_config_t t = kbps(p) == 500 ? t500 : kbps(p) == 250 ? t250 : t125;
+  twai_timing_config_t t = rate == 500 ? t500 : rate == 250 ? t250 : t125;
   twai_filter_config_t f = TWAI_FILTER_CONFIG_ACCEPT_ALL();
-  if (twai_driver_install(&g, &t, &f) != ESP_OK) return false;
-  if (twai_start() != ESP_OK) { twai_driver_uninstall(); return false; }
-  runningKey = key;
+  if (twai_driver_install_v2(&g, &t, &f, &x.h) != ESP_OK) return false;
+  if (twai_start_v2(x.h) != ESP_OK) { twai_driver_uninstall_v2(x.h); x.h = nullptr; return false; }
+  x.key = key;
+  return true;
+}
+
+void canStop() { busStop(0); busStop(1); }
+
+// Liga a rede do protocolo p para pedidos e, havendo 2º controlador, a outra só escutando.
+bool canStart(char p) {
+  sel = p == 'B' ? 1 : 0;
+  if (!sel) hsKbps = kbps(p);
+  if (!busStart(sel, kbps(p), false)) return false;
+  if (SOC_TWAI_CONTROLLER_NUM > 1) busStart(1 - sel, sel ? hsKbps : 125, true);
   return true;
 }
 
 void canHealth() {  // bus-off: recupera e religa
   twai_status_info_t s;
-  if (!runningKey || twai_get_status_info(&s) != ESP_OK) return;
+  if (!running() || twai_get_status_info_v2(H(), &s) != ESP_OK) return;
   if (s.state == TWAI_STATE_BUS_OFF) {
-    twai_initiate_recovery();
-    for (uint32_t t0 = millis(); millis() - t0 < 300 && twai_get_status_info(&s) == ESP_OK && s.state != TWAI_STATE_STOPPED;) delay(5);
+    twai_initiate_recovery_v2(H());
+    for (uint32_t t0 = millis(); millis() - t0 < 300 && twai_get_status_info_v2(H(), &s) == ESP_OK && s.state != TWAI_STATE_STOPPED;) delay(5);
   }
-  if (s.state == TWAI_STATE_STOPPED) twai_start();
+  if (s.state == TWAI_STATE_STOPPED) twai_start_v2(H());
 }
 
 bool canSend(uint32_t id, bool ext, const uint8_t *d, int n, bool singleShot = false) {
@@ -157,7 +182,7 @@ bool canSend(uint32_t id, bool ext, const uint8_t *d, int n, bool singleShot = f
   m.identifier = id; m.extd = ext; m.ss = singleShot;
   m.data_length_code = 8;  // ISO 15765-4: quadro de 8 bytes, completado com 00
   memcpy(m.data, d, min(n, 8));
-  return twai_transmit(&m, pdMS_TO_TICKS(50)) == ESP_OK;
+  return twai_transmit_v2(H(), &m, pdMS_TO_TICKS(50)) == ESP_OK;
 }
 
 // Cabeçalho de envio e filtro de resposta (com ATSH/ATCRA ou o padrão OBD).
@@ -194,7 +219,7 @@ void printRaw(const twai_message_t &m) {
 bool waitFc(uint32_t tx, uint8_t &bs, uint8_t &st) {
   twai_message_t m;
   for (uint32_t t0 = millis(); millis() - t0 < 1000;) {
-    if (twai_receive(&m, pdMS_TO_TICKS(10)) != ESP_OK || !accept(m, tx) || (m.data[0] & 0xF0) != 0x30) continue;
+    if (twai_receive_v2(H(), &m, pdMS_TO_TICKS(10)) != ESP_OK || !accept(m, tx) || (m.data[0] & 0xF0) != 0x30) continue;
     if (m.data[0] == 0x31) { t0 = millis(); continue; }  // aguarde
     if (m.data[0] != 0x30) return false;                  // overflow
     bs = m.data[1]; st = m.data[2];
@@ -274,11 +299,11 @@ bool probe(char p) {
   cfg.active = p;
   uint32_t tx = txId();
   const uint8_t q[3] = { 0x02, 0x01, 0x00 };
-  twai_clear_receive_queue();
+  twai_clear_receive_queue_v2(H());
   if (canSend(tx, is29(p), q, 3, true)) {
     twai_message_t m;
     for (uint32_t t0 = millis(); millis() - t0 < 300;)
-      if (twai_receive(&m, pdMS_TO_TICKS(10)) == ESP_OK && accept(m, tx) && m.data[1] == 0x41 && m.data[2] == 0x00) return true;
+      if (twai_receive_v2(H(), &m, pdMS_TO_TICKS(10)) == ESP_OK && accept(m, tx) && m.data[1] == 0x41 && m.data[2] == 0x00) return true;
   }
   cfg.active = 0;
   return false;
@@ -310,7 +335,7 @@ void obdRequest(String hex) {
   canHealth();
   uint32_t tx = txId();
   bool ext = is29(cfg.active), fn = functional(tx) && !cfg.craSet;
-  twai_clear_receive_queue();
+  twai_clear_receive_queue_v2(H());
   for (auto &r : rxs) r.on = false;
   if (!isoSend(tx, ext, req, n)) { line("CAN ERROR"); return; }
 
@@ -319,7 +344,7 @@ void obdRequest(String hex) {
   uint32_t deadline = millis() + cfg.timeoutMs;
   twai_message_t m;
   while ((int32_t)(deadline - millis()) > 0) {
-    if (twai_receive(&m, pdMS_TO_TICKS(5)) != ESP_OK || !accept(m, tx)) continue;
+    if (twai_receive_v2(H(), &m, pdMS_TO_TICKS(5)) != ESP_OK || !accept(m, tx)) continue;
     any = true;
     int r = handleFrame(m);
     if (r == 2) { deadline = millis() + 5000; continue; }  // módulo pediu para aguardar
@@ -332,14 +357,25 @@ void obdRequest(String hex) {
   }
   if (any) return;
   twai_status_info_t s;
-  if (twai_get_status_info(&s) == ESP_OK && s.msgs_to_tx) { twai_stop(); twai_start(); }  // sem ACK: aborta a retransmissão
+  if (twai_get_status_info_v2(H(), &s) == ESP_OK && s.msgs_to_tx) { twai_stop_v2(H()); twai_start_v2(H()); }  // sem ACK: aborta a retransmissão
   line("NO DATA");
 }
 
-void monitorAll() {  // ATMA: imprime todo o tráfego até chegar qualquer caractere
+// ATMA: tráfego da rede escolhida (formato ELM). ATMAB: as duas redes, cada linha com "HS " ou "MS ".
+// Para até chegar qualquer caractere.
+void monitorAll(bool both) {
   if (!cfg.active && !connect()) { line("UNABLE TO CONNECT"); return; }
   twai_message_t m;
-  while (!inputWaiting()) if (twai_receive(&m, pdMS_TO_TICKS(10)) == ESP_OK) printRaw(m);
+  while (!inputWaiting()) {
+    bool got = false;
+    for (int b = 0; b < 2; b++) {
+      if (!buses[b].key || (!both && b != sel) || twai_receive_v2(buses[b].h, &m, 0) != ESP_OK) continue;
+      if (both) { out(buses[b].name); out(" "); }
+      printRaw(m);
+      got = true;
+    }
+    if (!got) delay(1);
+  }
   readAny();  // consome o caractere que interrompeu
   line("STOPPED");
 }
@@ -421,12 +457,18 @@ void at(const String &c) {
     prefs.putFloat("vcal", vcal); line("OK"); return;
   }
   if (c == "PC") { canStop(); cfg.active = 0; line("OK"); return; }
-  if (c == "MA") { monitorAll(); return; }
-  if (c == "CS") {
-    twai_status_info_t s; char t[24];
-    if (runningKey && twai_get_status_info(&s) == ESP_OK) snprintf(t, sizeof t, "T:%02lX R:%02lX", (unsigned long)s.tx_error_counter, (unsigned long)s.rx_error_counter);
-    else snprintf(t, sizeof t, "CAN PARADO");
-    line(t); return;
+  if (c == "MA") { monitorAll(false); return; }
+  if (c == "MAB") { monitorAll(true); return; }
+  if (c == "CS") {  // contadores de erro de cada rede ligada
+    bool any = false;
+    for (auto &x : buses) {
+      twai_status_info_t st; char t[40];
+      if (!x.key || twai_get_status_info_v2(x.h, &st) != ESP_OK) continue;
+      snprintf(t, sizeof t, "%s%s T:%02lX R:%02lX", x.name, x.key & 1 ? "(escuta)" : "", (unsigned long)st.tx_error_counter, (unsigned long)st.rx_error_counter);
+      line(t); any = true;
+    }
+    if (!any) line("CAN PARADO");
+    return;
   }
   // Aceitos sem efeito (K-line, formatação e filtros que este adaptador não precisa).
   static const char *ignore[] = { "AL", "NL", "BI", "CF", "CM", "CSM", "IB", "KW", "SW", "WM", "SI", "FI", "M0", "M1",

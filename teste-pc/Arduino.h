@@ -46,11 +46,12 @@ class String {
   bool operator==(const char *c) const { return s == c; }
 };
 struct HWSerial {
-  std::deque<char> in; std::string outBuf;
+  std::deque<char> in; std::string outBuf, late; uint32_t lateAt = 0;  // 'late' entra na fila só em lateAt
+  void release() { if (!late.empty() && millis() >= lateAt) { for (char c : late) in.push_back(c); late.clear(); } }
   void begin(long = 0) {}
   void setTxTimeoutMs(uint32_t) {}
-  int available() { return in.size(); }
-  int read() { if (in.empty()) return -1; char c = in.front(); in.pop_front(); return (uint8_t)c; }
+  int available() { release(); return in.size(); }
+  int read() { release(); if (in.empty()) return -1; char c = in.front(); in.pop_front(); return (uint8_t)c; }
   void print(const char *c) { outBuf += c; }
 };
 extern HWSerial HWCDCSerial, Serial0;

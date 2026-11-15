@@ -6,7 +6,7 @@ Adaptador OBD-II que responde como um ELM327 pela USB e por BLE. Funciona com o 
 
 1. Arduino IDE → Preferências → URLs adicionais:
    `https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json`
-2. Gerenciador de placas: instale **esp32 (Espressif) 3.x**.
+2. Gerenciador de placas: instale **esp32 (Espressif) 3.1 ou mais novo** (precisa da API de dois controladores CAN).
 3. Abra `obd-esp32.ino` e configure:
    - Placa: **ESP32C6 Dev Module** (ou ESP32S3 Dev Module; no S3, **USB Mode: Hardware CDC and JTAG**, que é o padrão)
    - "USB CDC On Boot" pode ficar como estiver: o USB nativo funciona com ou sem ele
@@ -56,8 +56,9 @@ No celular ou no notebook deve aparecer o dispositivo BLE **OBD-BR**.
 | `ATCAF` 0/1, `ATCFC` 0/1, `ATFCSH` | Formatação ISO-TP, controle de fluxo, cabeçalho do controle de fluxo |
 | `ATST` hh, `ATAT` 0/1/2 | Tempo limite (hh × 4 ms) e espera adaptativa |
 | `ATRV`, `ATCV` dddd | Tensão e calibração |
-| `ATMA` | Mostra todo o tráfego da rede até chegar um caractere |
-| `ATCS` | Contadores de erro do CAN |
+| `ATMA` | Mostra todo o tráfego da rede escolhida até chegar um caractere (formato ELM) |
+| `ATMAB` | Mostra o tráfego **das duas redes ao mesmo tempo**, cada linha com `HS ` ou `MS ` na frente |
+| `ATCS` | Contadores de erro de cada rede ligada |
 | `ATPC` | Desliga o CAN |
 | `010C1` | Dígito final = nº de respostas esperadas (mais rápido) |
 
@@ -76,5 +77,6 @@ Rode de novo depois de mexer no firmware. O Arduino IDE ignora essa pasta.
 ## Limitações
 
 - Só CAN (sem K-line ou J1850). O Fiesta e quase todo carro a partir de ~2008 usam CAN.
-- Uma rede por vez. O transceptor sem uso fica com TX em nível alto e não interfere na rede.
+- **Duas redes ao mesmo tempo (C6):** a rede do protocolo escolhido (`ATSP6` = HS-CAN, `ATSPB` = MS-CAN) fica em modo normal e recebe os pedidos; a outra fica **só escutando**: não transmite nem confirma quadros, então não atrapalha nem um carro que não use CAN 125k nos pinos 3/11. Trocar de rede é só `ATSP`, sem perder a outra.
+- No S3 (um controlador), só a rede escolhida fica ligada.
 - Ainda não foi compilado com o toolchain real do ESP32 nem testado na placa: só no teste do PC. Se a IDE apontar erro, me mande a mensagem.

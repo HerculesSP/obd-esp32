@@ -6,8 +6,8 @@ Adaptador OBD-II próprio que fala como um ELM327 (BLE e USB), lê HS-CAN e MS-C
 
 | Chip | CAN | Bluetooth | Para este uso |
 |---|---|---|---|
-| **ESP32-C6** | **2 controladores** | BLE 5 | Escolhido. O firmware usa um controlador e troca os pinos ao mudar de rede (igual no S3); o 2º fica livre para ler as duas redes juntas no futuro |
-| ESP32-S3 | 1 | BLE 5 | Funciona trocando a rede por software (uma por vez) |
+| **ESP32-C6** | **2 controladores** | BLE 5 | Escolhido: HS-CAN e MS-CAN ligadas ao mesmo tempo, uma em cada controlador |
+| ESP32-S3 | 1 | BLE 5 | Funciona, mas uma rede por vez (o firmware troca os pinos) |
 | ESP32 original | 1 | Clássico + BLE | Só se precisar de app que exige Bluetooth clássico |
 | ESP32-P4 | 3 | — | Sem rádio |
 
