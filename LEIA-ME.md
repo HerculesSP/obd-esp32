@@ -10,6 +10,7 @@ Adaptador OBD-II que responde como um ELM327 pela USB e por BLE. Funciona com o 
 3. Abra `obd-esp32.ino` e configure:
    - Placa: **ESP32C6 Dev Module** (ou ESP32S3 Dev Module; no S3, **USB Mode: Hardware CDC and JTAG**, que é o padrão)
    - "USB CDC On Boot" pode ficar como estiver: o USB nativo funciona com ou sem ele
+   - **Flash Size: 8MB**, **Partition Scheme: 8M with spiffs**, **Flash Mode: DIO** (a nanoESP32-C6 comprada é N8 e a flash dela não aceita QIO: com 16MB ou QIO ela reinicia em loop com `assert failed: ... init_flash`)
 4. Ligue pela porta USB **nativa** da nanoESP32-C6 e clique em Carregar. Se não gravar, segure BOOT, aperte RESET e solte BOOT.
 
 ## Saídas de dados
@@ -59,6 +60,7 @@ No celular ou no notebook deve aparecer o dispositivo BLE **OBD-BR**.
 | `ATMA` | Mostra todo o tráfego da rede escolhida até chegar um caractere (formato ELM) |
 | `ATMAB` | Mostra o tráfego **das duas redes ao mesmo tempo**, cada linha com `HS ` ou `MS ` na frente |
 | `ATCS` | Contadores de erro de cada rede ligada |
+| `ATSPY1` / `ATSPY0` | Enviado pelo USB: copia no USB cada comando que chega pelo BLE ou pela UART (`BLE< 0114`) e a resposta. Serve para ver o que um app (MotorData, Torque) pede. Não volta a zero com ATZ; desliga com ATSPY0 ou reiniciando a placa |
 | `ATPC` | Desliga o CAN |
 | `010C1` | Dígito final = nº de respostas esperadas (mais rápido) |
 
@@ -74,12 +76,33 @@ cd teste-pc && g++ -std=gnu++2a -I. -o /tmp/sim sim.cpp && /tmp/sim
 
 Rode de novo depois de mexer no firmware. O Arduino IDE ignora essa pasta.
 
+`teste-pc/ecu.cpp` faz o mesmo contra o `simulador-ecu.ino` (firmware e simulador conversando por uma rede de mentira):
+
+```
+cd teste-pc && g++ -std=gnu++2a -I. -o /tmp/ecu ecu.cpp -lpthread && /tmp/ecu
+```
+
+## Simulador de central (bancada, ESP32-S3)
+
+`simulador-ecu/simulador-ecu.ino` transforma um ESP32-S3 com um SN65HVD230 numa central de mentira: motor na HS-CAN (7DF/7E0 → 7E8: PIDs 00 04 05 0C 0D 0F 11, falha P0301 no modo 03, apagada pelo 04, VIN `0902`) ou painel Ford na MS-CAN (720 → 728: As-Built `22DE00`/`2EDE00`). Manda 0x201 (HS) ou 0x420 (MS) a cada 100 ms com a rotação, para o `ATMA`.
+
+| S3 | Liga em |
+|---|---|
+| GPIO4 / GPIO5 | CTX / CRX do SN65HVD230 do simulador |
+| 3V3 / GND | VCC / GND do SN65HVD230 |
+| CANH / CANL do transceptor | CANH / CANL do transceptor 1 do adaptador (HS) ou do 2 (MS) |
+| GND | GND do adaptador (os dois no mesmo PC pela USB já resolve) |
+
+- **No transceptor do simulador, mantenha o resistor de 120 Ω.** Os do adaptador estão sem ele e a rede precisa de terminação; com fio curto na bancada, um só basta.
+- O S3 tem um controlador CAN: uma rede por vez. No Monitor Serial do simulador (USB nativo), `h` = HS-CAN 500k, `m` = MS-CAN 125k (mude também os fios para o transceptor 2), `d` = acende a falha de novo.
+- Placa "ESP32S3 Dev Module", USB Mode: Hardware CDC and JTAG. Pela outra USB, no adaptador: `ATSP0` e `0100`, `010C`, `0902`, `03`; na MS: `ATSPB`, `ATSH720`, `22DE00`.
+
 ## Limitações
 
 - Só CAN (sem K-line ou J1850). O Fiesta e quase todo carro a partir de ~2008 usam CAN.
 - **Duas redes ao mesmo tempo (C6):** a rede do protocolo escolhido (`ATSP6` = HS-CAN, `ATSPB` = MS-CAN) fica em modo normal e recebe os pedidos; a outra fica **só escutando**: não transmite nem confirma quadros, então não atrapalha nem um carro que não use CAN 125k nos pinos 3/11. Trocar de rede é só `ATSP`, sem perder a outra.
 - No S3 (um controlador), só a rede escolhida fica ligada.
-- Ainda não foi compilado com o toolchain real do ESP32 nem testado na placa: só no teste do PC. Se a IDE apontar erro, me mande a mensagem.
+- Compilado com o core 3.3.12 e gravado na placa (06/12/2026): ATI, AT@1, ATSP6/ATSPB e ATCS respondem pelo USB nativo. Ainda falta testar no carro.
 
 ## Sugestões (não implementadas)
 
