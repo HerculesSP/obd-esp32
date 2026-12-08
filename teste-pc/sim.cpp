@@ -106,6 +106,8 @@ int main() {
   uint32_t t0 = millis(); HAS(send("010C"), "410C0DC0"); printf("tempo físico: %u ms\n", millis() - t0); assert(millis() - t0 < 100);
   HAS(send("ATSH7DF"), "OK");
   t0 = millis(); HAS(send("010C1"), "410C0DC0"); printf("tempo com contagem: %u ms\n", millis() - t0); assert(millis() - t0 < 100);
+  // LED de transmissão: acende no envio e apaga durante a espera (pisca a cada pedido)
+  HAS(send("0114"), "NO DATA"); assert(pinLevel[LED_TX] == LOW);
   HAS(send("XYZ"), "?"); HAS(send("ATFOO"), "?");
   // Duas redes ao mesmo tempo: depois de conectar, a MS-CAN fica escutando e a HS-CAN em modo normal
   HAS(send("ATSP0"), "OK"); HAS(send("0100"), "4100BE3E8011");
@@ -121,5 +123,9 @@ int main() {
   // USB nativo e UART (CH343) são canais independentes: cada um recebe só a resposta do próprio comando
   HWCDCSerial.outBuf.clear(); HAS(send("ATI", Serial0), "ELM327"); assert(HWCDCSerial.outBuf.empty());
   HAS(send("ATI", Serial0), "ELM327");
+  // ATSPY1: o que chega por outro canal aparece também no USB
+  HAS(send("ATSPY1"), "OK"); HWCDCSerial.outBuf.clear(); HAS(send("ATI", Serial0), "ELM327");
+  HAS(HWCDCSerial.outBuf, "UART< ATI"); HAS(HWCDCSerial.outBuf, "ELM327");
+  HAS(send("ATSPY0"), "OK"); HWCDCSerial.outBuf.clear(); send("ATI", Serial0); assert(HWCDCSerial.outBuf.empty());
   puts("OK firmware");
 }

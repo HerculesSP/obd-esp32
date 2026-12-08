@@ -21,9 +21,10 @@
 // ---- Pinos (nanoESP32-C6; no S3 os mesmos servem) ----
 #define HS_TX 4      // transceptor 1 → OBD 6 (CANH) / 14 (CANL)
 #define HS_RX 5
-#define MS_TX 6      // transceptor 2 → OBD 3 (CANH) / 11 (CANL)
-#define MS_RX 7
-#define VBAT_PIN 2   // divisor 100k (do +12 V) / 15k (ao GND)
+#define MS_TX 22     // transceptor 2 (do lado do TX/RX da placa) → OBD 3 (CANH) / 11 (CANL)
+#define MS_RX 23
+#define VBAT_PIN 0   // divisor 100k (do +12 V) / 15k (ao GND); só GPIO0–6 têm ADC no C6
+#define LED_TX 10    // LED externo: acende ao transmitir na CAN (GPIO → 330 Ω → LED → GND)
 #define VBAT_DIV ((100.0f + 15.0f) / 15.0f)
 
 #define VERSION "ELM327 v1.5"  // versão que os apps esperam; o ATI do adaptador real
@@ -50,6 +51,9 @@ float vcal = 1.0f;             // ATCV
 #if !ARDUINO_USB_MODE
 #error "Use USB Mode: Hardware CDC and JTAG (o USB nativo deste firmware é o CDC de hardware do chip)"
 #endif
+#if !HWCDC_SERIAL_IS_DEFINED  // core 3.3+: o objeto só existe com "USB CDC On Boot" ligado
+HWCDC HWCDCSerial;
+#endif
 #define USBP HWCDCSerial
 #define UARTP Serial0
 enum Src { SRC_USB, SRC_UART, SRC_BLE };
@@ -58,6 +62,7 @@ QueueHandle_t bleQ;
 BLECharacteristic *bleTx;
 volatile bool bleConn = false;
 String bleOut;
+bool spy = false;  // ATSPY1: copia no USB os comandos e respostas do BLE e da UART (ver o que um app pede)
 
 class SrvCb : public BLEServerCallbacks {
   void onConnect(BLEServer *) override { bleConn = true; }
@@ -79,6 +84,7 @@ void bleFlush(bool all) {  // MTU padrão do BLE: 20 bytes por notificação
 }
 
 void out(const char *s) {
+  if (spy && src != SRC_USB) USBP.print(s);
   if (src == SRC_USB) USBP.print(s);
   else if (src == SRC_UART) UARTP.print(s);
   else { bleOut += s; bleFlush(false); }
@@ -177,7 +183,11 @@ void canHealth() {  // bus-off: recupera e religa
   if (s.state == TWAI_STATE_STOPPED) twai_start_v2(H());
 }
 
+uint32_t ledAt = 0;  // quando o LED de transmissão acendeu (0 = apagado)
+void ledTick() { if (ledAt && millis() - ledAt > 30) { digitalWrite(LED_TX, LOW); ledAt = 0; } }  // pisca curto
+
 bool canSend(uint32_t id, bool ext, const uint8_t *d, int n, bool singleShot = false) {
+  digitalWrite(LED_TX, HIGH); ledAt = millis() | 1;
   twai_message_t m = {};
   m.identifier = id; m.extd = ext; m.ss = singleShot;
   m.data_length_code = 8;  // ISO 15765-4: quadro de 8 bytes, completado com 00
@@ -344,6 +354,7 @@ void obdRequest(String hex) {
   uint32_t deadline = millis() + cfg.timeoutMs;
   twai_message_t m;
   while ((int32_t)(deadline - millis()) > 0) {
+    ledTick();  // apaga durante a espera, para piscar a cada envio
     if (twai_receive_v2(H(), &m, pdMS_TO_TICKS(5)) != ESP_OK || !accept(m, tx)) continue;
     any = true;
     int r = handleFrame(m);
@@ -418,7 +429,7 @@ void at(const String &c) {
   if (c == "I") { line(VERSION); return; }
   if (c == "@1") { line(DEVICE); return; }
   if (flag("E", cfg.echo) || flag("L", cfg.lf) || flag("S", cfg.spaces) || flag("H", cfg.headers) ||
-      flag("CAF", cfg.caf) || flag("CFC", cfg.fc)) return;
+      flag("CAF", cfg.caf) || flag("CFC", cfg.fc) || flag("SPY", spy)) return;
   if (c.length() == 3 && c.startsWith("AT") && c[2] >= '0' && c[2] <= '2') { cfg.adaptive = c[2] != '0'; line("OK"); return; }
   if (c.startsWith("SP") || c.startsWith("TP")) { setProto(c.substring(2)); line("OK"); return; }
   if (c == "DP") {
@@ -483,6 +494,7 @@ String cmd, lastCmd;
 void process(String c) {
   if (!c.length()) c = lastCmd;  // linha vazia repete o último comando (como o ELM)
   else lastCmd = c;
+  if (spy && src != SRC_USB) { USBP.print(src == SRC_BLE ? "\r\nBLE< " : "\r\nUART< "); USBP.print(c.c_str()); USBP.print("\r\n"); }
   if (!c.length()) { prompt(); return; }
   if (c.startsWith("AT")) at(c.substring(2));
   else if (allHex(c)) obdRequest(c);
@@ -492,6 +504,7 @@ void process(String c) {
 
 void setup() {
   idleTx();
+  pinMode(LED_TX, OUTPUT);
   USBP.setTxTimeoutMs(50);  // se o PC fechar a porta no meio, não trava esperando
   USBP.begin();
   UARTP.begin(38400);
@@ -525,5 +538,6 @@ void loop() {
       cmd = "";
     } else if (c > ' ' && cmd.length() < 300) cmd += (char)toupper(c);  // ignora espaços, \n e controles
   }
+  ledTick();
   delay(1);
 }

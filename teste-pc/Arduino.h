@@ -13,6 +13,7 @@
 using std::min; using std::max;
 #define ARDUINO_USB_MODE 1
 #define CONFIG_BLUEDROID_ENABLED 1
+#define HWCDC_SERIAL_IS_DEFINED 1  // o teste declara o próprio HWCDCSerial
 #define OUTPUT 1
 #define HIGH 1
 #define LOW 0
